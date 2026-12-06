@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 set -e
+# 任何一步失败都打印出是哪条命令，不再静默退出
+trap 'echo "❌ 安装失败：第 $LINENO 行：$BASH_COMMAND" >&2' ERR
 
 echo "========================================="
 echo "  NodeSeek 自动签到 - 一键安装脚本"
@@ -34,28 +36,46 @@ if [ "$PY_MAJOR" -lt 3 ] || { [ "$PY_MAJOR" -eq 3 ] && [ "$PY_MINOR" -lt 10 ]; }
 fi
 echo "✅ Python 版本符合要求 ($PYTHON_VERSION)，路径：$(which python)"
 
-# 3. 安装系统依赖 (自动使用 sudo)
+# 3. 安装系统依赖
 echo "⏳ 正在安装系统依赖 (可能需要输入密码)..."
+export DEBIAN_FRONTEND=noninteractive
 $SUDO apt-get update -qq
-$SUDO apt-get install -y wget xvfb libappindicator3-1 libasound2 fonts-liberation libnss3 \
-    libxss1 libgbm-dev lsb-release xdg-utils > /dev/null 2>&1
 
-# 4. 安装 Google Chrome (如果尚未安装)
+# libasound2 在 Ubuntu 24.04 / Debian 13 中改名为 libasound2t64
+if apt-cache show libasound2t64 &> /dev/null; then
+    ASOUND_PKG="libasound2t64"
+else
+    ASOUND_PKG="libasound2"
+fi
+
+# 去掉了 libappindicator3-1（xvfb 无头模式不需要托盘）
+$SUDO apt-get install -y -qq wget xvfb "$ASOUND_PKG" fonts-liberation libnss3 \
+    libxss1 libgbm-dev lsb-release xdg-utils
+
+# 4. 安装 Google Chrome
 if ! command -v google-chrome &> /dev/null; then
+    ARCH=$(dpkg --print-architecture)
+    if [ "$ARCH" != "amd64" ]; then
+        echo "❌ Google Chrome 官方 deb 仅提供 amd64，当前架构为 $ARCH，请手动安装浏览器。"
+        exit 1
+    fi
     echo "⏳ 未检测到 Chrome，正在下载并安装..."
-    wget -q https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb
-    $SUDO apt-get install -y ./google-chrome-stable_current_amd64.deb > /dev/null 2>&1
-    rm -f google-chrome-stable_current_amd64.deb
+    TMP_DEB=$(mktemp --suffix=.deb)
+    wget -q -O "$TMP_DEB" https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb
+    chmod 644 "$TMP_DEB"
+    $SUDO apt-get install -y -qq "$TMP_DEB"
+    rm -f "$TMP_DEB"
 else
     echo "✅ 已安装 Chrome，跳过。"
 fi
 
 # 5. 安装 Python 依赖 (绝不加 sudo，直接装进当前 conda 环境)
 echo "⏳ 正在向当前环境安装 Python 依赖..."
+# 建议先升级 pip，避免旧版 pip 的一些兼容性问题
+python -m pip install --upgrade pip > /dev/null 2>&1 || true
 python -m pip install patchright
 
-echo "⏳ 正在下载 Patchright 所需的 Chromium 内核..."
-python -m patchright install chromium
+# ❌ 删除了 python -m patchright install chromium，因为 checkin.py 强制使用 channel="chrome"
 
 # 6. 初始化配置文件
 if [ ! -f .env ]; then
